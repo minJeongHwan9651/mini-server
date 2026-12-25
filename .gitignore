@@ -1,1 +1,14 @@
-build/
+# macOS
+.DS_Store
+
+# C 빌드 결과물 (c/)
+c/*.o
+c/echo_block
+c/echo_fork
+c/echo_thread
+c/bench_create
+c/client_flood
+
+# Java 빌드 결과물 (java/)
+java/.gradle/
+java/build/
