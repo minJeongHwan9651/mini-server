@@ -12,3 +12,6 @@ c/client_flood
 # Java 빌드 결과물 (java/)
 java/.gradle/
 java/build/
+
+# 연습 코드 빌드 결과물 (practice/)
+practice/**/*.class
