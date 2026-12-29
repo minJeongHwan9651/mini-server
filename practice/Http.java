@@ -8,8 +8,10 @@ import java.time.format.DateTimeFormatter;
 public class Http {
     static final int MAX_LINE = 8192;
     static final int MAX_HEADERS = 100;
+    static final int MAX_BODY = 1024 * 1024;
+    static final byte[] NO_BODY = new byte[0];
 
-    record Request(String method, String target, String version, Map<String, String> headers){
+    record Request(String method, String target, String version, Map<String, String> headers, byte[] body){
         String path(){
             int q = target.indexOf('?');
             return q < 0? target: target.substring(0, q);
@@ -18,6 +20,10 @@ public class Http {
         Map<String, String> query() throws HttpException{
             int q = target.indexOf('?');
             return q < 0? Map.of(): parseQuery(target.substring(q + 1));
+        }
+
+        Map<String, String> form() throws HttpException{
+            return parseQuery(new String(body, StandardCharsets.UTF_8));
         }
     }
 
@@ -41,10 +47,12 @@ public class Http {
         }
     }
 
-    static final Map<Integer, String> REASONS = Map.of(
-        200, "OK", 400, "Bad Request", 404, "Not Found", 405, "Method Not Allowed",
-        431, "Request Header Fields Too Large", 500, "Internal Server Error",
-        501, "Not Implemented", 505, "HTTP Version Not Supported"
+    static final Map<Integer, String> REASONS = Map.ofEntries(
+        Map.entry(200, "OK"), Map.entry(201, "Created"), Map.entry(204, "No Content"),
+        Map.entry(400, "Bad Request"), Map.entry(404, "Not Found"), Map.entry(405, "Method Not Allowed"),
+        Map.entry(413, "Content Too Large"), Map.entry(431, "Request Header Fields Too Large"),
+        Map.entry(500, "Internal Server Error"), Map.entry(501, "Not Implemented"),
+        Map.entry(505, "HTTP Version Not Supported")
     );
 
     record Response(int status, Map<String, String> headers, byte[] body){
@@ -69,7 +77,12 @@ public class Http {
         route("GET", "/", Http::home);
         route("GET", "/health", request -> Response.text(200, "OK\n"));
         route("GET", "/hello", Http::hello);
-        // route("GET", "/bug", request -> Response.text(200, "" + Integer.parseInt("여덟")));
+        route("POST", "/echo", request -> Response.text(200, new String(request.body(), StandardCharsets.UTF_8)));
+        route("GET", "/notes", Http::listNotes);
+        route("POST", "/notes", Http::createNote);
+        route("GET", "/notes/{id}", Http::getNote);
+        route("PUT", "/notes/{id}", Http::putNote);
+        route("DELETE", "/notes/{id}", Http::deleteNote);
     }
 
     static Response home(Request request){
@@ -80,9 +93,59 @@ public class Http {
         String name = request.query().getOrDefault("name", "Guest");
         return Response.text(200, "hello, " + name + "!\n");
     }
+    
+    static final Map<Integer, String> NOTES = new TreeMap<>();
+    static int nextId = 1;
+
+    static Response listNotes(Request request){
+        StringBuilder list = new StringBuilder();
+        NOTES.forEach((id, text) -> list.append(id + ": " + text + "\n"));
+        return Response.text(200, list.toString());
+    }
+
+    static Response createNote(Request request) throws HttpException{
+        int id = nextId;
+        NOTES.put(id, textOf(request));
+        nextId++;
+        Response response = Response.text(201, id + "번 메모를 남겼어요\n");
+        response.headers().put("Location", "/notes/" + id);
+        return response;
+    }
+
+    static String textOf(Request request) throws HttpException{
+        String text = request.form().get("text");
+        if(text == null || text.isBlank()) throw new HttpException(400, "text가 비어 있음");
+        return text;
+    }
+
+    static Response getNote(Request request) throws HttpException{
+        return Response.text(200, NOTES.get(existingId(request)) + "\n");
+    }
+
+    static Response putNote(Request request) throws HttpException{
+        int id = existingId(request);
+        NOTES.put(id, textOf(request));
+        return Response.text(200, id + "번 메모를 고쳤어요\n");
+    }
+    
+    static Response deleteNote(Request request) throws HttpException{
+        NOTES.remove(existingId(request));
+        return new Response(204, new LinkedHashMap<>(), NO_BODY);
+    }
+
+    static int existingId(Request request) throws HttpException{
+        String last = request.path().substring(request.path().lastIndexOf('/') + 1);
+        if(last.matches("[0-9]{1,9}") && NOTES.containsKey(Integer.parseInt(last)))
+            return Integer.parseInt(last);
+        throw new HttpException(404, "없는 메모: " + last);
+    }
 
     static Response dispatch(Request request) throws IOException{
-        Map<String, Handler> methods = ROUTES.get(request.path());
+        String path = request.path();
+        Map<String, Handler> methods = ROUTES.get(path);
+        if(methods == null && path.contains("/"))
+            methods = ROUTES.get(path.substring(0, path.lastIndexOf('/')) + "/{id}");
+        
         if(methods == null)
             return Response.text(404, "없는 주소: " + request.target() + "\n");
         
@@ -158,7 +221,8 @@ public class Http {
                 name + ": " + value + "\r\n"
             )
         );
-        head.append("Content-Length: " + response.body().length + "\r\n");
+        if(response.status() != 204)
+            head.append("Content-Length: " + response.body().length + "\r\n");
         head.append("Date: " + DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)) + "\r\n");
         head.append("Connection: close\r\n");
         head.append("\r\n");
@@ -189,7 +253,22 @@ public class Http {
             throw new HttpException(400, "Host 헤더가 없음");
         if(headers.containsKey("transfer-encoding"))
             throw new HttpException(501, "Transfer-Encoding은 지원하지 않음");
-        return new Request(parts[0], parts[1], parts[2], headers);
+        return new Request(parts[0], parts[1], parts[2], headers, readBody(in, headers));
+    }
+
+    static byte[] readBody(InputStream in, Map<String, String> headers) throws IOException{
+        String value = headers.get("content-length");
+        if(value == null) return NO_BODY;
+        if(!value.matches("[0-9]{1,18}"))
+            throw new HttpException(400, "Content-Length가 숫자가 아님: " + value);
+        
+        long length = Long.parseLong(value);
+        if(length > MAX_BODY) throw new HttpException(413, "본문이 너무 큼");
+        if(length == 0) return NO_BODY;
+
+        byte[] body = in.readNBytes((int) length);
+        if(body.length < length) throw new HttpException(400, "본문이 끝나기 전에 연결이 끊김");
+        return body;
     }
 
     static String[] parseRequestLine(String line) throws HttpException{

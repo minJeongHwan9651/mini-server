@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 public class RouteTest {
     static String ask(String request) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        Http.handle(new ByteArrayInputStream(request.getBytes(StandardCharsets.ISO_8859_1)), out);
+        Http_05.handle(new ByteArrayInputStream(request.getBytes(StandardCharsets.ISO_8859_1)), out);
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -17,7 +17,7 @@ public class RouteTest {
     }
 
     public static void main(String[] args) throws IOException {
-        Http.routes();
+        Http_05.routes();
         PrintStream screen = System.out;
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));   // 접근 로그는 잠시 끈다
         System.setErr(new PrintStream(OutputStream.nullOutputStream()));
